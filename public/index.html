@@ -1976,7 +1976,71 @@
       if (acc) copyText(acc.credentialLine, `已复制 ${acc.email} 的最新凭证`);
     }
 
+    function getFilteredAccounts() {
+      const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+      return accounts.filter((a) => {
+        if (activeGroupFilter === "error" && a.status !== "error") return false;
+        if (activeGroupFilter === "__ungrouped__" && a.groupId) return false;
+        if (
+          activeGroupFilter !== "all" &&
+          activeGroupFilter !== "error" &&
+          activeGroupFilter !== "__ungrouped__" &&
+          a.groupId !== activeGroupFilter
+        ) return false;
+
+        if (q) {
+          const hay = `${a.email} ${a.note || ""} ${a.groupName || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function syncSelectedToVisibleList({ preferredIndex = 0, forceFirst = false } = {}) {
+      const visible = getFilteredAccounts();
+      if (visible.length === 0) {
+        selectedEmail = null;
+        currentMessages = [];
+        filteredMessages = [];
+        closeMailDetail();
+        updateSelectedHeader();
+        renderEmptySelect();
+        return;
+      }
+
+      const stillVisible = selectedEmail && visible.some((a) => a.email === selectedEmail);
+
+      if (forceFirst) {
+        const firstEmail = visible[0].email;
+        if (firstEmail !== selectedEmail) {
+          if (isMobile()) {
+            selectedEmail = firstEmail;
+            updateSelectedHeader();
+            renderAccounts();
+          } else {
+            selectAccount(firstEmail, false);
+          }
+        }
+        return;
+      }
+
+      if (!stillVisible) {
+        const idx = preferredIndex >= 0 ? Math.min(preferredIndex, visible.length - 1) : 0;
+        const nextEmail = visible[idx].email;
+        if (isMobile()) {
+          selectedEmail = nextEmail;
+          updateSelectedHeader();
+          renderAccounts();
+        } else {
+          selectAccount(nextEmail, false);
+        }
+      }
+    }
+
     async function refreshAllData() {
+      const prevVisible = getFilteredAccounts();
+      const prevIdx = selectedEmail ? prevVisible.findIndex((a) => a.email === selectedEmail) : -1;
+
       const [gRes, aRes, sRes] = await Promise.all([
         fetch("/api/groups").then((r) => r.json()),
         fetch("/api/accounts").then((r) => r.json()),
@@ -1999,16 +2063,7 @@
       renderAccounts();
       updateSelectedHeader();
 
-      if (!selectedEmail && accounts.length > 0 && !isMobile()) {
-        selectAccount(accounts[0].email, false);
-      } else if (selectedEmail && !accounts.some((a) => a.email === selectedEmail)) {
-        selectedEmail = accounts[0] ? accounts[0].email : null;
-        updateSelectedHeader();
-        if (selectedEmail && !isMobile()) selectAccount(selectedEmail, false);
-        else renderEmptySelect();
-      } else if (!selectedEmail) {
-        renderEmptySelect();
-      }
+      syncSelectedToVisibleList({ preferredIndex: prevIdx });
     }
 
     function renderEmptySelect() {
@@ -2071,6 +2126,7 @@
       backToAccounts();
       renderGroupNav();
       renderAccounts();
+      syncSelectedToVisibleList({ forceFirst: true });
     }
 
     function getCurrentGroupLabel() {
@@ -2083,24 +2139,7 @@
 
     function renderAccounts() {
       document.getElementById("currentGroupTitle").textContent = getCurrentGroupLabel();
-      const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
-
-      const filtered = accounts.filter((a) => {
-        if (activeGroupFilter === "error" && a.status !== "error") return false;
-        if (activeGroupFilter === "__ungrouped__" && a.groupId) return false;
-        if (
-          activeGroupFilter !== "all" &&
-          activeGroupFilter !== "error" &&
-          activeGroupFilter !== "__ungrouped__" &&
-          a.groupId !== activeGroupFilter
-        ) return false;
-
-        if (q) {
-          const hay = `${a.email} ${a.note || ""} ${a.groupName || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
+      const filtered = getFilteredAccounts();
 
       document.getElementById("shownAccCount").textContent = filtered.length;
       const wrap = document.getElementById("accountList");
