@@ -2812,7 +2812,13 @@ curl -X POST "${origin}/api/v1/mailboxes/allocate" \\
   -H "Content-Type: application/json" \\
   -d '{"project":"${proj}","fromGroup":"__ungrouped__","note":"auto-allocated"}'
 
-# 2) 等待该邮箱收到新验证码/验证链接（长轮询最多 60 秒）
+# 2) 将已有邮箱移动到指定分组（自动建组，传 "__ungrouped__" 可移回未分组）
+curl -X POST "${origin}/api/v1/mailboxes/move" \\
+  -H "X-API-Key: ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"email":"xxx@hotmail.com","project":"${proj}","note":"已使用"}'
+
+# 3) 等待该邮箱收到新验证码/验证链接（长轮询最多 60 秒）
 curl "${origin}/api/v1/mail/wait?email=xxx@hotmail.com&onlyCode=1&timeout=60" \\
   -H "X-API-Key: ${key}"`;
 

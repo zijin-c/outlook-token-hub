@@ -73,7 +73,8 @@ npm start
 | --- | --- | --- |
 | `/api/v1/groups` | `GET` / `POST` | 查询或创建专属项目分类目录（`POST` 默认幂等 `ensure: true`） |
 | `/api/v1/mailboxes` | `GET` | 按 `?project=项目名` / `?status=active` 读取邮箱列表 |
-| `/api/v1/mailboxes/allocate` | `POST` | **核心**：自动创建 `project` 分类，从池中领取（或指定）邮箱并**自动归入该项目目录** |
+| `/api/v1/mailboxes/allocate` | `POST` | **核心领号**：自动创建 `project` 分类，从池中领取（或指定）邮箱并**自动归入该项目目录** |
+| `/api/v1/mailboxes/move` | `POST` | **移动分组**：将单个或批量已有邮箱移动到指定 `project`（不存在自动建组，传 `"__ungrouped__"` 移回未分组）；也支持 `PATCH /api/v1/mailboxes/:emailOrId` |
 | `/api/v1/mailboxes/import` | `POST` | 批量导入邮箱并自动创建归入指定 `project` 目录 |
 | `/api/v1/mail/list` | `GET` | 读取指定邮箱邮件列表（支持 `folder` / `from` / `subject` / `since` / `onlyCode`） |
 | `/api/v1/mail/latest` | `GET` | 读取最新一封匹配邮件，直接返回提取好的 `code`（验证码）与 `actionLink`（验证链接） |

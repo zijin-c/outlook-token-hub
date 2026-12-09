@@ -616,6 +616,99 @@ app.post("/api/v1/mailboxes/allocate", async (req, res) => {
   }
 });
 
+// 3.5 Move / Update Mailbox Group & Note (supports single email/id or batch emails)
+function handleMoveMailbox(req, res) {
+  try {
+    const body = req.body || {};
+    const paramTarget = req.params.idOrEmail ? decodeURIComponent(req.params.idOrEmail) : null;
+    const targets = [];
+
+    if (paramTarget) targets.push(paramTarget);
+    if (body.email) targets.push(body.email);
+    if (body.id) targets.push(body.id);
+    if (Array.isArray(body.emails)) targets.push(...body.emails);
+    if (Array.isArray(body.ids)) targets.push(...body.ids);
+
+    const uniqueTargets = [...new Set(targets.map((t) => String(t || "").trim()).filter(Boolean))];
+    if (uniqueTargets.length === 0) {
+      return res.status(400).json({ ok: false, error: "缺少目标邮箱或账号 ID（email / id）" });
+    }
+
+    const rawProject = body.project ?? body.groupName ?? body.group ?? body.targetGroup;
+    const rawGroupId = body.groupId;
+    let targetGroupId = undefined;
+    let group = null;
+    let groupCreated = false;
+
+    if (rawProject !== undefined) {
+      const p = rawProject === null ? "" : String(rawProject).trim();
+      if (!p || p === "__ungrouped__" || p === "未分组") {
+        targetGroupId = null;
+      } else {
+        const byId = store.findGroup(p);
+        if (byId) {
+          group = byId;
+          targetGroupId = byId.id;
+        } else {
+          const ensured = store.ensureGroup({ name: p, color: body.color });
+          group = ensured.group;
+          groupCreated = ensured.created;
+          targetGroupId = group.id;
+        }
+      }
+    } else if (rawGroupId !== undefined) {
+      const gid = rawGroupId === null ? "" : String(rawGroupId).trim();
+      if (!gid || gid === "__ungrouped__") {
+        targetGroupId = null;
+      } else {
+        const found = store.findGroup(gid) || store.findGroupByName(gid);
+        if (!found) {
+          return res.status(404).json({ ok: false, error: `分组不存在: ${gid}` });
+        }
+        group = found;
+        targetGroupId = found.id;
+      }
+    }
+
+    const updatedList = [];
+    const notFound = [];
+
+    for (const t of uniqueTargets) {
+      const acc = store.findAccount(t);
+      if (!acc) {
+        notFound.push(t);
+        continue;
+      }
+      const updated = store.updateAccountMeta(acc.id, {
+        ...(targetGroupId !== undefined ? { groupId: targetGroupId } : {}),
+        ...(body.note !== undefined ? { note: body.note } : {}),
+      });
+      updatedList.push(serializeV1Mailbox(updated, Boolean(body.includePassword)));
+    }
+
+    if (updatedList.length === 0) {
+      return res.status(404).json({ ok: false, error: `未找到目标邮箱: ${notFound.join(", ")}` });
+    }
+
+    res.json({
+      ok: true,
+      group,
+      groupCreated,
+      count: updatedList.length,
+      notFound,
+      mailbox: updatedList[0],
+      mailboxes: updatedList,
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+}
+
+app.post("/api/v1/mailboxes/move", handleMoveMailbox);
+app.patch("/api/v1/mailboxes/:idOrEmail", handleMoveMailbox);
+app.put("/api/v1/mailboxes/:idOrEmail/group", handleMoveMailbox);
+app.post("/api/v1/mailboxes/:idOrEmail/move", handleMoveMailbox);
+
 // 4. Import Mailboxes directly into a Project Category
 app.post("/api/v1/mailboxes/import", async (req, res) => {
   try {
