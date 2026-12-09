@@ -1357,6 +1357,10 @@
     </div>
 
     <div class="rail-footer">
+      <div class="nav-item" onclick="openApiModal()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span class="nav-label">API 对接</span>
+      </div>
       <div class="nav-item" onclick="openExportModal()">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span class="nav-label">导出最新凭证</span>
@@ -1680,6 +1684,54 @@
       </div>
       <div class="dialog-foot">
         <button class="btn" onclick="closeModal('schedulerModal')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: API Integration & Key Management -->
+  <div class="mask" id="apiModal" onclick="maskClose(event, 'apiModal')">
+    <div class="dialog wide">
+      <div class="dialog-head">
+        <span>外部项目 API 对接</span>
+        <button class="icon-btn" onclick="closeModal('apiModal')">✕</button>
+      </div>
+      <div class="dialog-body">
+        <div class="note-box">
+          外部项目可通过下方 <strong>API Key</strong>（请求头 <code>X-API-Key</code> 或 <code>Authorization: Bearer</code>）自动创建专属项目分类、从池中领取邮箱并自动归入该项目目录、读取最新邮件或长轮询等待验证码/验证链接。
+        </div>
+
+        <div class="field">
+          <label>API Key（持久保存在服务器）</label>
+          <div style="display:flex; gap:8px;">
+            <input class="input" id="apiKeyInput" readonly style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" />
+            <button class="btn" onclick="copyText(document.getElementById('apiKeyInput').value, '已复制 API Key')">复制</button>
+            <button class="btn" id="rotateApiKeyBtn" onclick="rotateApiKey()">重置</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>示例项目名称（实时更新下方代码）</label>
+          <input class="input" id="apiDemoProject" value="MyProject" oninput="renderApiSnippets()" placeholder="例如：Cursor、OpenAI、MyBot" />
+        </div>
+
+        <div class="field">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <label style="margin:0;">1. 自动创建分类并分配一个邮箱到该项目目录（cURL）</label>
+            <button class="btn btn-sm" onclick="copyText(document.getElementById('apiSnippetCurl').value, '已复制 cURL 示例')">复制</button>
+          </div>
+          <textarea class="input" id="apiSnippetCurl" readonly style="min-height:115px;"></textarea>
+        </div>
+
+        <div class="field" style="margin-bottom:0;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <label style="margin:0;">2. Python 完整对接示例（自动建组领号 + 轮询等验证码）</label>
+            <button class="btn btn-sm" onclick="copyText(document.getElementById('apiSnippetPy').value, '已复制 Python 示例')">复制</button>
+          </div>
+          <textarea class="input" id="apiSnippetPy" readonly style="min-height:195px;"></textarea>
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <button class="btn" onclick="closeModal('apiModal')">关闭</button>
       </div>
     </div>
   </div>
@@ -2719,6 +2771,78 @@
       document.getElementById("secNewUser").value = currentAdminUser || "admin";
       document.getElementById("secNewPass").value = "";
       openModal("securityModal");
+    }
+
+    // --- API Integration Modal ---
+    let currentApiKey = "";
+
+    async function openApiModal() {
+      openModal("apiModal");
+      const r = await fetch("/api/auth/api-key");
+      const data = await r.json();
+      if (data.ok) {
+        currentApiKey = data.apiKey || "";
+        document.getElementById("apiKeyInput").value = currentApiKey;
+        document.getElementById("rotateApiKeyBtn").disabled = Boolean(data.fromEnv);
+        document.getElementById("rotateApiKeyBtn").title = data.fromEnv ? "当前由环境变量 API_KEY 锁定" : "生成新的 API Key";
+        renderApiSnippets();
+      }
+    }
+
+    async function rotateApiKey() {
+      if (!confirm("确定重置 API Key 吗？旧 Key 将立即失效。")) return;
+      const r = await fetch("/api/auth/api-key/rotate", { method: "POST" });
+      const data = await r.json();
+      if (!data.ok) return showToast(data.error || "重置失败");
+      currentApiKey = data.apiKey;
+      document.getElementById("apiKeyInput").value = currentApiKey;
+      renderApiSnippets();
+      showToast("已生成新的 API Key");
+    }
+
+    function renderApiSnippets() {
+      const origin = window.location.origin;
+      const key = currentApiKey || "YOUR_API_KEY";
+      const proj = (document.getElementById("apiDemoProject").value || "MyProject").trim();
+
+      document.getElementById("apiSnippetCurl").value =
+`# 1) 自动创建「${proj}」分组，从未分组中领取1个可用邮箱并自动放入该目录
+curl -X POST "${origin}/api/v1/mailboxes/allocate" \\
+  -H "X-API-Key: ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"project":"${proj}","fromGroup":"__ungrouped__","note":"auto-allocated"}'
+
+# 2) 等待该邮箱收到新验证码/验证链接（长轮询最多 60 秒）
+curl "${origin}/api/v1/mail/wait?email=xxx@hotmail.com&onlyCode=1&timeout=60" \\
+  -H "X-API-Key: ${key}"`;
+
+      document.getElementById("apiSnippetPy").value =
+`import time, requests
+
+BASE = "${origin}"
+HEADERS = {"X-API-Key": "${key}"}
+
+# 1. 自动创建「${proj}」分类并领取 1 个邮箱（自动归入该分类目录）
+res = requests.post(f"{BASE}/api/v1/mailboxes/allocate", headers=HEADERS, json={
+    "project": "${proj}",
+    "fromGroup": "__ungrouped__",   # 默认从未分组池子领取
+    "note": "bot-01",
+    "verify": True                  # 可选：分配前先校验令牌有效
+}).json()
+email = res["mailbox"]["email"]
+print("分配到邮箱:", email, "已归入分组:", res["group"]["name"])
+
+# 2. 触发对方发送验证邮件前记录时间戳
+since = int(time.time())
+
+# 3. 阻塞等待新验证邮件（自动提取验证码 code 或登录链接 actionLink）
+mail = requests.get(f"{BASE}/api/v1/mail/wait", headers=HEADERS, params={
+    "email": email,
+    "since": since,
+    "onlyCode": 1,
+    "timeout": 60
+}).json()
+print("验证码:", mail.get("code"), "验证链接:", mail.get("actionLink"))`;
     }
 
     async function submitSecurityChange() {

@@ -63,3 +63,19 @@ npm start
 ```
 
 访问 `http://localhost:18742`。
+
+## 外部项目对接 API（`/api/v1/*`）
+
+登录网页端后，点击左侧栏「**API 对接**」即可查看/复制持久化的 `API Key`（也支持在环境变量中设置 `API_KEY`）。
+所有接口均通过请求头 `X-API-Key: <你的API_KEY>` 或 `Authorization: Bearer <你的API_KEY>` 鉴权。
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/v1/groups` | `GET` / `POST` | 查询或创建专属项目分类目录（`POST` 默认幂等 `ensure: true`） |
+| `/api/v1/mailboxes` | `GET` | 按 `?project=项目名` / `?status=active` 读取邮箱列表 |
+| `/api/v1/mailboxes/allocate` | `POST` | **核心**：自动创建 `project` 分类，从池中领取（或指定）邮箱并**自动归入该项目目录** |
+| `/api/v1/mailboxes/import` | `POST` | 批量导入邮箱并自动创建归入指定 `project` 目录 |
+| `/api/v1/mail/list` | `GET` | 读取指定邮箱邮件列表（支持 `folder` / `from` / `subject` / `since` / `onlyCode`） |
+| `/api/v1/mail/latest` | `GET` | 读取最新一封匹配邮件，直接返回提取好的 `code`（验证码）与 `actionLink`（验证链接） |
+| `/api/v1/mail/wait` | `GET` | 长轮询等待新邮件（支持 `since` / `from` / `subject` / `onlyCode` / `timeout`），收到即刻返回 |
+

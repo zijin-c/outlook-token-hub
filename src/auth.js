@@ -24,11 +24,44 @@ function ensureSessionSecret() {
   return store.getAuth().sessionSecret;
 }
 
+function generateApiKey() {
+  return `oh_${crypto.randomBytes(24).toString("hex")}`;
+}
+
+function ensureApiKey() {
+  const envKey = (process.env.API_KEY || "").trim();
+  if (envKey) return envKey;
+  const auth = store.getAuth();
+  if (!auth.apiKey) {
+    store.setAuth({ apiKey: generateApiKey() });
+  }
+  return store.getAuth().apiKey;
+}
+
+function getApiKeyInfo() {
+  const envKey = (process.env.API_KEY || "").trim();
+  if (envKey) {
+    return { apiKey: envKey, fromEnv: true };
+  }
+  return { apiKey: ensureApiKey(), fromEnv: false };
+}
+
+function rotateApiKey() {
+  const envKey = (process.env.API_KEY || "").trim();
+  if (envKey) {
+    throw new Error("当前 API Key 由环境变量 API_KEY 锁定，请在服务器环境变量中修改");
+  }
+  const next = generateApiKey();
+  store.setAuth({ apiKey: next, updatedAt: new Date().toISOString() });
+  return next;
+}
+
 /**
  * If ADMIN_PASSWORD env var is set, initialize or sync admin credentials on startup.
  */
 function initFromEnv() {
   ensureSessionSecret();
+  ensureApiKey();
   const envPass = (process.env.ADMIN_PASSWORD || process.env.ACCESS_PASSWORD || "").trim();
   const envUser = (process.env.ADMIN_USER || "admin").trim() || "admin";
 
@@ -180,12 +213,26 @@ function clearSessionCookie(res) {
   );
 }
 
+function timingSafeEqualStr(a, b) {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(String(a));
+  const bufB = Buffer.from(String(b));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function requireAuthMiddleware(req, res, next) {
-  // Optional API Key header for automated scripts
-  const apiKey = (process.env.API_KEY || "").trim();
+  // API Key auth via Authorization: Bearer <key>, X-API-Key: <key>, or ?api_key=<key>
+  const { apiKey } = getApiKeyInfo();
   if (apiKey) {
     const bearer = (req.headers.authorization || "").replace(/^Bearer\s+/i, "").trim();
-    if (bearer && bearer === apiKey) return next();
+    const headerKey = String(req.headers["x-api-key"] || "").trim();
+    const queryKey = String(req.query.api_key || "").trim();
+    const supplied = bearer || headerKey || queryKey;
+    if (supplied && timingSafeEqualStr(supplied, apiKey)) {
+      req.user = { username: "api-client", via: "api-key" };
+      return next();
+    }
   }
 
   const session = verifySessionFromRequest(req);
@@ -198,7 +245,7 @@ function requireAuthMiddleware(req, res, next) {
     ok: false,
     code: "UNAUTHORIZED",
     initialized: isInitialized(),
-    error: "请先登录",
+    error: "未授权：请先登录或提供有效的 API Key (X-API-Key / Authorization: Bearer)",
   });
 }
 
@@ -208,6 +255,8 @@ module.exports = {
   setupAdmin,
   validateCredentials,
   changeCredentials,
+  getApiKeyInfo,
+  rotateApiKey,
   verifySessionFromRequest,
   setSessionCookie,
   clearSessionCookie,

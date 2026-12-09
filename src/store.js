@@ -38,6 +38,7 @@ function defaultState() {
       passwordSalt: "",
       passwordHash: "",
       sessionSecret: "",
+      apiKey: "",
       updatedAt: null,
     },
     groups: [],
@@ -141,6 +142,21 @@ function getGroups() {
 
 function findGroup(id) {
   return getState().groups.find((g) => g.id === id) || null;
+}
+
+function findGroupByName(name) {
+  const key = String(name || "").trim().toLowerCase();
+  if (!key) return null;
+  return getState().groups.find((g) => g.name.toLowerCase() === key) || null;
+}
+
+function ensureGroup({ name, color } = {}) {
+  const cleanName = String(name || "").trim();
+  if (!cleanName) throw new Error("项目分组名称不能为空");
+  const existing = findGroupByName(cleanName);
+  if (existing) return { group: existing, created: false };
+  const group = createGroup({ name: cleanName, color });
+  return { group, created: true };
 }
 
 function createGroup({ name, color }) {
@@ -453,6 +469,8 @@ module.exports = {
   setAuth,
   getGroups,
   findGroup,
+  findGroupByName,
+  ensureGroup,
   createGroup,
   updateGroup,
   deleteGroup,
