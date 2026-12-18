@@ -2030,22 +2030,28 @@
 
     function getFilteredAccounts() {
       const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
-      return accounts.filter((a) => {
-        if (activeGroupFilter === "error" && a.status !== "error") return false;
-        if (activeGroupFilter === "__ungrouped__" && a.groupId) return false;
-        if (
-          activeGroupFilter !== "all" &&
-          activeGroupFilter !== "error" &&
-          activeGroupFilter !== "__ungrouped__" &&
-          a.groupId !== activeGroupFilter
-        ) return false;
+      return accounts
+        .filter((a) => {
+          if (activeGroupFilter === "error" && a.status !== "error") return false;
+          if (activeGroupFilter === "__ungrouped__" && a.groupId) return false;
+          if (
+            activeGroupFilter !== "all" &&
+            activeGroupFilter !== "error" &&
+            activeGroupFilter !== "__ungrouped__" &&
+            a.groupId !== activeGroupFilter
+          ) return false;
 
-        if (q) {
-          const hay = `${a.email} ${a.note || ""} ${a.groupName || ""}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
+          if (q) {
+            const hay = `${a.email} ${a.note || ""} ${a.groupName || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const tb = Date.parse(b.groupedAt || b.importedAt || 0) || 0;
+          const ta = Date.parse(a.groupedAt || a.importedAt || 0) || 0;
+          return tb - ta;
+        });
     }
 
     function syncSelectedToVisibleList({ preferredIndex = 0, forceFirst = false } = {}) {

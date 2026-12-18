@@ -57,6 +57,7 @@ let state = null;
 
 function normalizeAccount(acc, intervalDays) {
   const importedAt = acc.importedAt || acc.createdAt || new Date().toISOString();
+  const groupedAt = acc.groupedAt || importedAt;
   const baseForNext = acc.lastRefreshedAt || importedAt;
   const nextRefreshAt = acc.nextRefreshAt || calcNextRefreshAt(baseForNext, intervalDays);
 
@@ -65,6 +66,7 @@ function normalizeAccount(acc, intervalDays) {
     groupId: acc.groupId || null,
     note: acc.note || "",
     importedAt,
+    groupedAt,
     createdAt: acc.createdAt || importedAt,
     nextRefreshAt,
     refreshCount: acc.refreshCount || 0,
@@ -271,9 +273,13 @@ function upsertAccounts(items, { groupId = null, note = "" } = {}) {
       existing.password = item.password ?? existing.password;
       existing.clientId = item.clientId;
       existing.refreshToken = item.refreshToken;
-      if (validGroupId) existing.groupId = validGroupId;
+      if (validGroupId && validGroupId !== existing.groupId) {
+        existing.groupId = validGroupId;
+        existing.groupedAt = now;
+      }
       if (note) existing.note = note;
       existing.importedAt = now;
+      if (!existing.groupedAt) existing.groupedAt = now;
       existing.nextRefreshAt = calcNextRefreshAt(now, intervalDays);
       existing.status = "pending";
       existing.lastError = null;
@@ -293,6 +299,7 @@ function upsertAccounts(items, { groupId = null, note = "" } = {}) {
         status: "pending",
         lastError: null,
         importedAt: now,
+        groupedAt: now,
         lastRefreshedAt: null,
         nextRefreshAt: calcNextRefreshAt(now, intervalDays),
         lastFetchedAt: null,
@@ -314,13 +321,18 @@ function upsertAccounts(items, { groupId = null, note = "" } = {}) {
 function updateAccountMeta(idOrEmail, { groupId, note }) {
   const acc = findAccount(idOrEmail);
   if (!acc) return null;
+  const now = new Date().toISOString();
   if (groupId !== undefined) {
-    acc.groupId = groupId && findGroup(groupId) ? groupId : null;
+    const nextGroupId = groupId && findGroup(groupId) ? groupId : null;
+    if (nextGroupId !== acc.groupId) {
+      acc.groupId = nextGroupId;
+      acc.groupedAt = now;
+    }
   }
   if (note !== undefined) {
     acc.note = String(note || "").trim().slice(0, 120);
   }
-  acc.updatedAt = new Date().toISOString();
+  acc.updatedAt = now;
   save();
   return acc;
 }

@@ -94,6 +94,7 @@ function serializeAccount(acc) {
     status: acc.status,
     lastError: acc.lastError,
     importedAt: acc.importedAt || acc.createdAt,
+    groupedAt: acc.groupedAt || acc.importedAt || acc.createdAt,
     lastRefreshedAt: acc.lastRefreshedAt,
     nextRefreshAt: acc.nextRefreshAt,
     daysRemaining,
@@ -150,7 +151,11 @@ app.delete("/api/groups/:id", (req, res) => {
 app.get("/api/accounts", (req, res) => {
   res.json({
     ok: true,
-    accounts: store.getAccounts().map(serializeAccount),
+    accounts: store
+      .getAccounts()
+      .slice()
+      .sort((a, b) => Date.parse(b.groupedAt || b.importedAt || 0) - Date.parse(a.groupedAt || a.importedAt || 0))
+      .map(serializeAccount),
   });
 });
 
@@ -437,6 +442,7 @@ function serializeV1Mailbox(acc, includePassword = false) {
     status: base.status,
     daysRemaining: base.daysRemaining,
     importedAt: base.importedAt,
+    groupedAt: base.groupedAt,
     lastRefreshedAt: base.lastRefreshedAt,
     nextRefreshAt: base.nextRefreshAt,
   };
@@ -506,7 +512,10 @@ app.get("/api/v1/mailboxes", (req, res) => {
   res.json({
     ok: true,
     count: list.length,
-    mailboxes: list.map((a) => serializeV1Mailbox(a, incPass)),
+    mailboxes: list
+      .slice()
+      .sort((a, b) => Date.parse(b.groupedAt || b.importedAt || 0) - Date.parse(a.groupedAt || a.importedAt || 0))
+      .map((a) => serializeV1Mailbox(a, incPass)),
   });
 });
 
