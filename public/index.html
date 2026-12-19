@@ -1123,6 +1123,46 @@
     .swatch:hover { transform: scale(1.1); }
     .swatch.active { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
 
+    /* Multi-Group Pill Picker */
+    .group-picker {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      padding: 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      min-height: 44px;
+    }
+    .group-chip-opt {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 99px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.13s;
+    }
+    .group-chip-opt:hover { border-color: var(--primary); color: var(--text); }
+    .group-chip-opt.selected {
+      background: var(--active-bg);
+      border-color: var(--primary);
+      color: var(--active-text);
+      font-weight: 600;
+    }
+    .group-chip-check {
+      width: 12px;
+      height: 12px;
+      display: none;
+    }
+    .group-chip-opt.selected .group-chip-check { display: inline-block; }
+
     .note-box {
       padding: 11px 14px;
       border-radius: 9px;
@@ -1569,8 +1609,11 @@
           邮箱：<strong id="editAccEmail" style="color:var(--text);"></strong>
         </div>
         <div class="field">
-          <label>所属项目分组</label>
-          <select class="input" id="editAccGroup"></select>
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <label style="margin:0;">所属项目分组（可多选，一个邮箱可同时属于多个项目）</label>
+            <button type="button" class="btn btn-sm" style="height:24px; padding:0 8px; font-size:11px;" onclick="clearPicker('editAccGroupsPicker')">清空（未分组）</button>
+          </div>
+          <div class="group-picker" id="editAccGroupsPicker"></div>
         </div>
         <div class="field" style="margin-bottom:0;">
           <label>备注（可选）</label>
@@ -1592,15 +1635,16 @@
         <button class="icon-btn" onclick="closeModal('importModal')">✕</button>
       </div>
       <div class="dialog-body">
-        <div class="row-2">
-          <div class="field">
-            <label>直接归入项目分组</label>
-            <select class="input" id="importGroup"></select>
+        <div class="field">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <label style="margin:0;">直接归入项目分组（可多选，不选则放入未分组）</label>
+            <button type="button" class="btn btn-sm" style="height:24px; padding:0 8px; font-size:11px;" onclick="clearPicker('importGroupsPicker')">清空</button>
           </div>
-          <div class="field">
-            <label>批量备注（可选）</label>
-            <input class="input" id="importNote" placeholder="例如：11月批次" />
-          </div>
+          <div class="group-picker" id="importGroupsPicker"></div>
+        </div>
+        <div class="field">
+          <label>批量备注（可选）</label>
+          <input class="input" id="importNote" placeholder="例如：11月批次" />
         </div>
         <div class="field">
           <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
@@ -2010,8 +2054,11 @@
       copyCredBtn.style.display = "inline-flex";
 
       const gp = document.getElementById("headGroupPill");
-      gp.innerHTML = acc.groupName
-        ? `<span class="group-tag" style="padding:1px 7px;"><span class="group-dot" style="background:${esc(acc.groupColor || "#3b82f6")}; width:6px; height:6px;"></span>${esc(acc.groupName)}${acc.note ? " · " + esc(acc.note) : ""}</span>`
+      const accGroups = Array.isArray(acc.groups) && acc.groups.length
+        ? acc.groups
+        : (acc.groupName ? [{ name: acc.groupName, color: acc.groupColor }] : []);
+      gp.innerHTML = accGroups.length
+        ? accGroups.map((g) => `<span class="group-tag" style="padding:1px 7px; margin-right:4px;"><span class="group-dot" style="background:${esc(g.color || "#3b82f6")}; width:6px; height:6px;"></span>${esc(g.name)}</span>`).join("") + (acc.note ? `<span class="note-text">· ${esc(acc.note)}</span>` : "")
         : (acc.note ? `<span class="note-text">${esc(acc.note)}</span>` : "");
 
       const maxDays = schedulerInfo.intervalDays || 45;
@@ -2028,28 +2075,35 @@
       if (acc) copyText(acc.credentialLine, `已复制 ${acc.email} 的最新凭证`);
     }
 
+    function getAccountGroupIds(a) {
+      if (Array.isArray(a.groupIds)) return a.groupIds;
+      return a.groupId ? [a.groupId] : [];
+    }
+
     function getFilteredAccounts() {
       const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+      const isSpecificGroup =
+        activeGroupFilter !== "all" &&
+        activeGroupFilter !== "error" &&
+        activeGroupFilter !== "__ungrouped__";
+
       return accounts
         .filter((a) => {
+          const gids = getAccountGroupIds(a);
           if (activeGroupFilter === "error" && a.status !== "error") return false;
-          if (activeGroupFilter === "__ungrouped__" && a.groupId) return false;
-          if (
-            activeGroupFilter !== "all" &&
-            activeGroupFilter !== "error" &&
-            activeGroupFilter !== "__ungrouped__" &&
-            a.groupId !== activeGroupFilter
-          ) return false;
+          if (activeGroupFilter === "__ungrouped__" && gids.length > 0) return false;
+          if (isSpecificGroup && !gids.includes(activeGroupFilter)) return false;
 
           if (q) {
-            const hay = `${a.email} ${a.note || ""} ${a.groupName || ""}`.toLowerCase();
+            const gNames = (a.groups || []).map((g) => g.name).join(" ");
+            const hay = `${a.email} ${a.note || ""} ${gNames} ${a.groupName || ""}`.toLowerCase();
             if (!hay.includes(q)) return false;
           }
           return true;
         })
         .sort((a, b) => {
-          const tb = Date.parse(b.groupedAt || b.importedAt || 0) || 0;
-          const ta = Date.parse(a.groupedAt || a.importedAt || 0) || 0;
+          const tb = Date.parse((isSpecificGroup && b.groupTimestamps?.[activeGroupFilter]) || b.groupedAt || b.importedAt || 0) || 0;
+          const ta = Date.parse((isSpecificGroup && a.groupTimestamps?.[activeGroupFilter]) || a.groupedAt || a.importedAt || 0) || 0;
           return tb - ta;
         });
     }
@@ -2110,7 +2164,7 @@
 
       document.getElementById("cnt-all").textContent = accounts.length;
       document.getElementById("cnt-error").textContent = accounts.filter((a) => a.status === "error").length;
-      document.getElementById("cnt-ungrouped").textContent = accounts.filter((a) => !a.groupId).length;
+      document.getElementById("cnt-ungrouped").textContent = accounts.filter((a) => getAccountGroupIds(a).length === 0).length;
 
       document.getElementById("railSchedLabel").textContent = schedulerInfo.enabled
         ? `自动保活 · ${schedulerInfo.intervalDays}天`
@@ -2223,8 +2277,8 @@
             </div>
             <div class="acc-line2">
               <div class="acc-tags">
-                ${a.groupName
-                  ? `<span class="group-tag"><span class="group-dot" style="background:${esc(a.groupColor || "#3b82f6")}; width:6px; height:6px;"></span>${esc(a.groupName)}</span>`
+                ${(Array.isArray(a.groups) && a.groups.length)
+                  ? a.groups.map((g) => `<span class="group-tag"><span class="group-dot" style="background:${esc(g.color || "#3b82f6")}; width:6px; height:6px;"></span>${esc(g.name)}</span>`).join("")
                   : `<span class="note-text">未分组</span>`}
                 ${a.note ? `<span class="note-text" title="${esc(a.note)}">· ${esc(a.note)}</span>` : ""}
               </div>
@@ -2515,24 +2569,65 @@
       el.value = selectedVal || "";
     }
 
+    // --- Multi-Group Pill Picker Helpers ---
+    const pickerSelection = {
+      editAccGroupsPicker: new Set(),
+      importGroupsPicker: new Set(),
+    };
+
+    function renderGroupPicker(pickerId, initialIds = []) {
+      pickerSelection[pickerId] = new Set((initialIds || []).filter(Boolean));
+      const el = document.getElementById(pickerId);
+      if (!groups.length) {
+        el.innerHTML = `<span style="font-size:12px; color:var(--text-muted);">暂无项目分组，可先在左侧点击 + 新建分组</span>`;
+        return;
+      }
+      el.innerHTML = groups.map((g) => {
+        const sel = pickerSelection[pickerId].has(g.id);
+        return `
+          <span class="group-chip-opt ${sel ? "selected" : ""}" onclick="togglePickerGroup('${pickerId}', '${g.id}', this)">
+            <span class="group-dot" style="background:${esc(g.color)}"></span>
+            <span>${esc(g.name)}</span>
+            <svg class="group-chip-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
+        `;
+      }).join("");
+    }
+
+    function togglePickerGroup(pickerId, gid, el) {
+      const set = pickerSelection[pickerId] || (pickerSelection[pickerId] = new Set());
+      if (set.has(gid)) {
+        set.delete(gid);
+        el.classList.remove("selected");
+      } else {
+        set.add(gid);
+        el.classList.add("selected");
+      }
+    }
+
+    function clearPicker(pickerId) {
+      pickerSelection[pickerId] = new Set();
+      document.querySelectorAll(`#${pickerId} .group-chip-opt`).forEach((el) => el.classList.remove("selected"));
+    }
+
     function openEditAccModal(accId) {
       const acc = accounts.find((a) => a.id === accId);
       if (!acc) return;
       editingAccId = acc.id;
       document.getElementById("editAccEmail").textContent = acc.email;
-      fillGroupSelect("editAccGroup", acc.groupId || "", false);
+      renderGroupPicker("editAccGroupsPicker", getAccountGroupIds(acc));
       document.getElementById("editAccNote").value = acc.note || "";
       openModal("editAccModal");
     }
 
     async function saveAccountMeta() {
       if (!editingAccId) return;
-      const groupId = document.getElementById("editAccGroup").value || null;
+      const groupIds = Array.from(pickerSelection.editAccGroupsPicker || []);
       const note = document.getElementById("editAccNote").value.trim();
       const r = await fetch(`/api/accounts/${editingAccId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ groupId, note }),
+        body: JSON.stringify({ groupIds, note }),
       });
       const data = await r.json();
       if (!data.ok) return showToast(data.error || "保存失败");
@@ -2543,11 +2638,11 @@
 
     // --- Import ---
     function openImportModal() {
-      const defaultGroup =
+      const defaultGroups =
         activeGroupFilter !== "all" && activeGroupFilter !== "error" && activeGroupFilter !== "__ungrouped__"
-          ? activeGroupFilter
-          : "";
-      fillGroupSelect("importGroup", defaultGroup, false);
+          ? [activeGroupFilter]
+          : [];
+      renderGroupPicker("importGroupsPicker", defaultGroups);
       document.getElementById("importNote").value = "";
       openModal("importModal");
     }
@@ -2575,7 +2670,7 @@
       const text = document.getElementById("importText").value.trim();
       if (!text) return showToast("请先粘贴账号或选择文件");
       const verify = document.getElementById("importVerify").checked;
-      const groupId = document.getElementById("importGroup").value || null;
+      const groupIds = Array.from(pickerSelection.importGroupsPicker || []);
       const note = document.getElementById("importNote").value.trim();
 
       const btn = document.getElementById("importSubmitBtn");
@@ -2585,7 +2680,7 @@
         const r = await fetch("/api/accounts/import", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, verify, groupId, note }),
+          body: JSON.stringify({ text, verify, groupIds, note }),
         });
         const data = await r.json();
         if (!data.ok) return showToast("导入失败: " + data.error);

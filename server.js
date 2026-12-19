@@ -76,15 +76,38 @@ function serializeAccount(acc) {
   const daysRemaining = Number.isFinite(nextMs)
     ? Math.max(0, Math.ceil((nextMs - Date.now()) / (24 * 3600 * 1000)))
     : null;
-  const group = acc.groupId ? store.findGroup(acc.groupId) : null;
+  const groupIds = Array.isArray(acc.groupIds)
+    ? acc.groupIds
+    : acc.groupId
+      ? [acc.groupId]
+      : [];
+  const groupTimestamps = acc.groupTimestamps && typeof acc.groupTimestamps === "object"
+    ? acc.groupTimestamps
+    : {};
+  const resolvedGroups = groupIds
+    .map((gid) => {
+      const g = store.findGroup(gid);
+      if (!g) return null;
+      return {
+        id: g.id,
+        name: g.name,
+        color: g.color,
+        addedAt: groupTimestamps[gid] || acc.groupedAt || acc.importedAt || acc.createdAt,
+      };
+    })
+    .filter(Boolean);
+  const firstGroup = resolvedGroups[0] || null;
 
   return {
     id: acc.id,
     email: acc.email,
     clientId: acc.clientId,
-    groupId: acc.groupId || null,
-    groupName: group ? group.name : null,
-    groupColor: group ? group.color : null,
+    groupIds: resolvedGroups.map((g) => g.id),
+    groups: resolvedGroups,
+    groupTimestamps,
+    groupId: firstGroup ? firstGroup.id : null,
+    groupName: firstGroup ? firstGroup.name : null,
+    groupColor: firstGroup ? firstGroup.color : null,
     note: acc.note || "",
     refreshTokenPreview: acc.refreshToken
       ? `${acc.refreshToken.slice(0, 16)}...${acc.refreshToken.slice(-8)}`
@@ -110,12 +133,12 @@ app.get("/api/groups", (req, res) => {
   const accounts = store.getAccounts();
   const groups = store.getGroups().map((g) => ({
     ...g,
-    count: accounts.filter((a) => a.groupId === g.id).length,
+    count: accounts.filter((a) => Array.isArray(a.groupIds) && a.groupIds.includes(g.id)).length,
   }));
   res.json({
     ok: true,
     groups,
-    ungroupedCount: accounts.filter((a) => !a.groupId).length,
+    ungroupedCount: accounts.filter((a) => !a.groupIds || a.groupIds.length === 0).length,
     totalCount: accounts.length,
   });
 });
@@ -160,7 +183,7 @@ app.get("/api/accounts", (req, res) => {
 });
 
 app.post("/api/accounts/import", async (req, res) => {
-  const { text, verify = false, groupId = null, note = "" } = req.body || {};
+  const { text, verify = false, groupIds = null, groupId = null, note = "" } = req.body || {};
   const { parsed, errors } = store.parseAccountLines(text);
   if (parsed.length === 0) {
     return res.status(400).json({
@@ -170,7 +193,7 @@ app.post("/api/accounts/import", async (req, res) => {
     });
   }
 
-  const { added, updated, affected } = store.upsertAccounts(parsed, { groupId, note });
+  const { added, updated, affected } = store.upsertAccounts(parsed, { groupIds, groupId, note });
   let verified = [];
 
   if (verify) {
@@ -196,8 +219,15 @@ app.post("/api/accounts/import", async (req, res) => {
 });
 
 app.patch("/api/accounts/:id", (req, res) => {
-  const { groupId, note } = req.body || {};
-  const updated = store.updateAccountMeta(req.params.id, { groupId, note });
+  const { groupIds, addGroupIds, removeGroupIds, groupId, mode, note } = req.body || {};
+  const updated = store.updateAccountMeta(req.params.id, {
+    groupIds,
+    addGroupIds,
+    removeGroupIds,
+    groupId,
+    mode,
+    note,
+  });
   if (!updated) return res.status(404).json({ ok: false, error: "账号不存在" });
   res.json({ ok: true, account: serializeAccount(updated) });
 });
@@ -435,6 +465,8 @@ function serializeV1Mailbox(acc, includePassword = false) {
   const out = {
     id: base.id,
     email: base.email,
+    groupIds: base.groupIds,
+    groups: base.groups,
     groupId: base.groupId,
     groupName: base.groupName,
     groupColor: base.groupColor,
@@ -457,12 +489,12 @@ app.get("/api/v1/groups", (req, res) => {
   const accounts = store.getAccounts();
   const groups = store.getGroups().map((g) => ({
     ...g,
-    count: accounts.filter((a) => a.groupId === g.id).length,
+    count: accounts.filter((a) => Array.isArray(a.groupIds) && a.groupIds.includes(g.id)).length,
   }));
   res.json({
     ok: true,
     groups,
-    ungroupedCount: accounts.filter((a) => !a.groupId).length,
+    ungroupedCount: accounts.filter((a) => !a.groupIds || a.groupIds.length === 0).length,
     totalCount: accounts.length,
   });
 });
@@ -486,23 +518,28 @@ app.get("/api/v1/mailboxes", (req, res) => {
   const { project, groupId, status, includePassword } = req.query;
   const incPass = includePassword === "1" || includePassword === "true";
   let list = store.getAccounts();
+  let filterGroupId = null;
 
   if (project) {
     const p = String(project).trim();
     if (p === "__ungrouped__" || p === "未分组") {
-      list = list.filter((a) => !a.groupId);
+      list = list.filter((a) => !a.groupIds || a.groupIds.length === 0);
     } else {
       const grp = store.findGroupByName(p) || store.findGroup(p);
       if (!grp) {
         return res.json({ ok: true, count: 0, group: null, mailboxes: [] });
       }
-      list = list.filter((a) => a.groupId === grp.id);
+      filterGroupId = grp.id;
+      list = list.filter((a) => Array.isArray(a.groupIds) && a.groupIds.includes(grp.id));
     }
   } else if (groupId) {
     const gid = String(groupId);
-    list = gid === "__ungrouped__"
-      ? list.filter((a) => !a.groupId)
-      : list.filter((a) => a.groupId === gid);
+    if (gid === "__ungrouped__") {
+      list = list.filter((a) => !a.groupIds || a.groupIds.length === 0);
+    } else {
+      filterGroupId = gid;
+      list = list.filter((a) => Array.isArray(a.groupIds) && a.groupIds.includes(gid));
+    }
   }
 
   if (status) {
@@ -514,12 +551,16 @@ app.get("/api/v1/mailboxes", (req, res) => {
     count: list.length,
     mailboxes: list
       .slice()
-      .sort((a, b) => Date.parse(b.groupedAt || b.importedAt || 0) - Date.parse(a.groupedAt || a.importedAt || 0))
+      .sort((a, b) => {
+        const tb = Date.parse((filterGroupId && b.groupTimestamps?.[filterGroupId]) || b.groupedAt || b.importedAt || 0);
+        const ta = Date.parse((filterGroupId && a.groupTimestamps?.[filterGroupId]) || a.groupedAt || a.importedAt || 0);
+        return tb - ta;
+      })
       .map((a) => serializeV1Mailbox(a, incPass)),
   });
 });
 
-// 3. Allocate Mailbox(es) to a Project Category (auto-create group + auto-move)
+// 3. Allocate Mailbox(es) to a Project Category (supports reusing mailboxes across multiple projects!)
 app.post("/api/v1/mailboxes/allocate", async (req, res) => {
   try {
     const {
@@ -528,6 +569,7 @@ app.post("/api/v1/mailboxes/allocate", async (req, res) => {
       fromGroup = "__ungrouped__",
       email,
       note,
+      mode = "add",
       verify = false,
       count = 1,
       includePassword = true,
@@ -537,13 +579,13 @@ app.post("/api/v1/mailboxes/allocate", async (req, res) => {
       return res.status(400).json({ ok: false, error: "缺少必填参数 project（项目分类名称）" });
     }
 
-    // Ensure dedicated project category exists
     const { group, created: groupCreated } = store.ensureGroup({
       name: String(project).trim(),
       color,
     });
+    const assignMode = mode === "replace" ? "replace" : "add";
 
-    // Mode A: Move a specific mailbox into the project group
+    // Mode A: Add/move a specific mailbox into the project group
     if (email) {
       const acc = store.findAccount(String(email).trim());
       if (!acc) {
@@ -557,6 +599,7 @@ app.post("/api/v1/mailboxes/allocate", async (req, res) => {
       }
       const updated = store.updateAccountMeta(acc.id, {
         groupId: group.id,
+        mode: assignMode,
         ...(note !== undefined ? { note } : {}),
       });
       const serialized = serializeV1Mailbox(updated, Boolean(includePassword));
@@ -570,21 +613,20 @@ app.post("/api/v1/mailboxes/allocate", async (req, res) => {
       });
     }
 
-    // Mode B: Pick N available mailbox(es) from source pool and move into project group
+    // Mode B: Pick N available mailbox(es) from source pool (never re-picks one already in target project)
     const needCount = Math.max(1, Math.min(50, Number(count) || 1));
-    let pool = store.getAccounts().filter((a) => a.status !== "error");
+    let pool = store
+      .getAccounts()
+      .filter((a) => a.status !== "error" && !(Array.isArray(a.groupIds) && a.groupIds.includes(group.id)));
 
     if (fromGroup === "__ungrouped__" || fromGroup === "未分组") {
-      pool = pool.filter((a) => !a.groupId);
+      pool = pool.filter((a) => !a.groupIds || a.groupIds.length === 0);
     } else if (fromGroup && fromGroup !== "all") {
       const srcGrp = store.findGroupByName(fromGroup) || store.findGroup(fromGroup);
       if (!srcGrp) {
         return res.status(404).json({ ok: false, error: `来源分组不存在: ${fromGroup}` });
       }
-      pool = pool.filter((a) => a.groupId === srcGrp.id);
-    } else {
-      // Avoid re-picking accounts already in this target project group
-      pool = pool.filter((a) => a.groupId !== group.id);
+      pool = pool.filter((a) => Array.isArray(a.groupIds) && a.groupIds.includes(srcGrp.id));
     }
 
     if (pool.length === 0) {
@@ -603,6 +645,7 @@ app.post("/api/v1/mailboxes/allocate", async (req, res) => {
       }
       const updated = store.updateAccountMeta(candidate.id, {
         groupId: group.id,
+        mode: assignMode,
         ...(note !== undefined ? { note } : {}),
       });
       allocated.push(serializeV1Mailbox(updated, Boolean(includePassword)));
@@ -625,7 +668,7 @@ app.post("/api/v1/mailboxes/allocate", async (req, res) => {
   }
 });
 
-// 3.5 Move / Update Mailbox Group & Note (supports single email/id or batch emails)
+// 3.5 Move / Add / Remove Mailbox Group(s) & Note
 function handleMoveMailbox(req, res) {
   try {
     const body = req.body || {};
@@ -643,13 +686,39 @@ function handleMoveMailbox(req, res) {
       return res.status(400).json({ ok: false, error: "缺少目标邮箱或账号 ID（email / id）" });
     }
 
+    const mode = body.mode === "replace" || body.mode === "remove" ? body.mode : "add";
+    const rawProjects = Array.isArray(body.projects) ? body.projects : null;
+    const rawGroupIds = Array.isArray(body.groupIds) ? body.groupIds : null;
     const rawProject = body.project ?? body.groupName ?? body.group ?? body.targetGroup;
     const rawGroupId = body.groupId;
+
+    let resolvedGroupIds = undefined;
     let targetGroupId = undefined;
     let group = null;
     let groupCreated = false;
 
-    if (rawProject !== undefined) {
+    if (rawProjects) {
+      resolvedGroupIds = [];
+      for (const item of rawProjects) {
+        const p = String(item || "").trim();
+        if (!p || p === "__ungrouped__" || p === "未分组") continue;
+        const byId = store.findGroup(p);
+        if (byId) {
+          resolvedGroupIds.push(byId.id);
+          group = byId;
+        } else {
+          const ensured = store.ensureGroup({ name: p, color: body.color });
+          resolvedGroupIds.push(ensured.group.id);
+          group = ensured.group;
+          if (ensured.created) groupCreated = true;
+        }
+      }
+    } else if (rawGroupIds) {
+      resolvedGroupIds = rawGroupIds
+        .map((gid) => store.findGroup(gid) || store.findGroupByName(gid))
+        .filter(Boolean)
+        .map((g) => g.id);
+    } else if (rawProject !== undefined) {
       const p = rawProject === null ? "" : String(rawProject).trim();
       if (!p || p === "__ungrouped__" || p === "未分组") {
         targetGroupId = null;
@@ -688,10 +757,18 @@ function handleMoveMailbox(req, res) {
         notFound.push(t);
         continue;
       }
-      const updated = store.updateAccountMeta(acc.id, {
-        ...(targetGroupId !== undefined ? { groupId: targetGroupId } : {}),
+      const metaPatch = {
         ...(body.note !== undefined ? { note: body.note } : {}),
-      });
+      };
+      if (resolvedGroupIds !== undefined) {
+        if (mode === "add") metaPatch.addGroupIds = resolvedGroupIds;
+        else if (mode === "remove") metaPatch.removeGroupIds = resolvedGroupIds;
+        else metaPatch.groupIds = resolvedGroupIds;
+      } else if (targetGroupId !== undefined) {
+        metaPatch.groupId = targetGroupId;
+        metaPatch.mode = mode;
+      }
+      const updated = store.updateAccountMeta(acc.id, metaPatch);
       updatedList.push(serializeV1Mailbox(updated, Boolean(body.includePassword)));
     }
 
@@ -703,6 +780,7 @@ function handleMoveMailbox(req, res) {
       ok: true,
       group,
       groupCreated,
+      mode,
       count: updatedList.length,
       notFound,
       mailbox: updatedList[0],
@@ -776,8 +854,8 @@ function maybeAssignProject(acc, projectName) {
   const clean = String(projectName || "").trim();
   if (!clean || !acc) return;
   const { group } = store.ensureGroup({ name: clean });
-  if (acc.groupId !== group.id) {
-    store.updateAccountMeta(acc.id, { groupId: group.id });
+  if (!Array.isArray(acc.groupIds) || !acc.groupIds.includes(group.id)) {
+    store.updateAccountMeta(acc.id, { groupId: group.id, mode: "add" });
   }
 }
 

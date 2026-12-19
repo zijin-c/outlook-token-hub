@@ -61,9 +61,25 @@ function normalizeAccount(acc, intervalDays) {
   const baseForNext = acc.lastRefreshedAt || importedAt;
   const nextRefreshAt = acc.nextRefreshAt || calcNextRefreshAt(baseForNext, intervalDays);
 
+  // Migrate legacy single groupId -> multi-group groupIds[] + per-group timestamps
+  let groupIds = [];
+  if (Array.isArray(acc.groupIds)) {
+    groupIds = [...new Set(acc.groupIds.filter(Boolean))];
+  } else if (acc.groupId) {
+    groupIds = [acc.groupId];
+  }
+
+  const rawTs = acc.groupTimestamps && typeof acc.groupTimestamps === "object" ? acc.groupTimestamps : {};
+  const groupTimestamps = {};
+  for (const gid of groupIds) {
+    groupTimestamps[gid] = rawTs[gid] || groupedAt;
+  }
+
   return {
     ...acc,
-    groupId: acc.groupId || null,
+    groupIds,
+    groupTimestamps,
+    groupId: groupIds[0] || null,
     note: acc.note || "",
     importedAt,
     groupedAt,
@@ -205,9 +221,15 @@ function deleteGroup(id) {
   const before = s.groups.length;
   s.groups = s.groups.filter((g) => g.id !== id);
   if (s.groups.length !== before) {
-    // Move accounts in this group back to ungrouped
+    // Remove only this group from accounts; preserve their other groups
     for (const acc of s.accounts) {
-      if (acc.groupId === id) acc.groupId = null;
+      if (Array.isArray(acc.groupIds) && acc.groupIds.includes(id)) {
+        acc.groupIds = acc.groupIds.filter((gid) => gid !== id);
+        if (acc.groupTimestamps) delete acc.groupTimestamps[id];
+        acc.groupId = acc.groupIds[0] || null;
+      } else if (acc.groupId === id) {
+        acc.groupId = null;
+      }
     }
     save();
     return true;
@@ -256,11 +278,12 @@ function parseAccountLines(text) {
   return { parsed, errors };
 }
 
-function upsertAccounts(items, { groupId = null, note = "" } = {}) {
+function upsertAccounts(items, { groupIds = null, groupId = null, note = "" } = {}) {
   const s = getState();
   const now = new Date().toISOString();
   const intervalDays = s.scheduler.intervalDays || DEFAULT_INTERVAL_DAYS;
-  const validGroupId = groupId && findGroup(groupId) ? groupId : null;
+  const rawGids = Array.isArray(groupIds) ? groupIds : groupId ? [groupId] : [];
+  const validGids = [...new Set(rawGids.filter((id) => id && findGroup(id)))];
   let added = 0;
   let updated = 0;
   const affected = [];
@@ -273,10 +296,16 @@ function upsertAccounts(items, { groupId = null, note = "" } = {}) {
       existing.password = item.password ?? existing.password;
       existing.clientId = item.clientId;
       existing.refreshToken = item.refreshToken;
-      if (validGroupId && validGroupId !== existing.groupId) {
-        existing.groupId = validGroupId;
-        existing.groupedAt = now;
+      if (!Array.isArray(existing.groupIds)) existing.groupIds = existing.groupId ? [existing.groupId] : [];
+      if (!existing.groupTimestamps) existing.groupTimestamps = {};
+      for (const gid of validGids) {
+        if (!existing.groupIds.includes(gid)) {
+          existing.groupIds.push(gid);
+          existing.groupTimestamps[gid] = now;
+          existing.groupedAt = now;
+        }
       }
+      existing.groupId = existing.groupIds[0] || null;
       if (note) existing.note = note;
       existing.importedAt = now;
       if (!existing.groupedAt) existing.groupedAt = now;
@@ -287,13 +316,17 @@ function upsertAccounts(items, { groupId = null, note = "" } = {}) {
       updated++;
       affected.push(existing);
     } else {
+      const groupTimestamps = {};
+      for (const gid of validGids) groupTimestamps[gid] = now;
       const acc = {
         id: crypto.randomUUID(),
         email: item.email,
         password: item.password || "",
         clientId: item.clientId,
         refreshToken: item.refreshToken,
-        groupId: validGroupId,
+        groupIds: [...validGids],
+        groupTimestamps,
+        groupId: validGids[0] || null,
         note: note || "",
         scope: "",
         status: "pending",
@@ -318,17 +351,76 @@ function upsertAccounts(items, { groupId = null, note = "" } = {}) {
   return { added, updated, affected };
 }
 
-function updateAccountMeta(idOrEmail, { groupId, note }) {
+function updateAccountMeta(idOrEmail, { groupIds, addGroupIds, removeGroupIds, groupId, mode = "replace", note }) {
   const acc = findAccount(idOrEmail);
   if (!acc) return null;
   const now = new Date().toISOString();
-  if (groupId !== undefined) {
-    const nextGroupId = groupId && findGroup(groupId) ? groupId : null;
-    if (nextGroupId !== acc.groupId) {
-      acc.groupId = nextGroupId;
-      acc.groupedAt = now;
+  if (!Array.isArray(acc.groupIds)) acc.groupIds = acc.groupId ? [acc.groupId] : [];
+  if (!acc.groupTimestamps || typeof acc.groupTimestamps !== "object") acc.groupTimestamps = {};
+
+  let changedGroups = false;
+
+  if (Array.isArray(groupIds)) {
+    const next = [...new Set(groupIds.filter((id) => id && findGroup(id)))];
+    const nextTs = {};
+    for (const gid of next) {
+      if (acc.groupIds.includes(gid)) {
+        nextTs[gid] = acc.groupTimestamps[gid] || acc.groupedAt || now;
+      } else {
+        nextTs[gid] = now;
+        changedGroups = true;
+      }
+    }
+    if (next.length !== acc.groupIds.length) changedGroups = true;
+    acc.groupIds = next;
+    acc.groupTimestamps = nextTs;
+  } else {
+    if (Array.isArray(addGroupIds) && addGroupIds.length > 0) {
+      for (const gid of addGroupIds) {
+        if (gid && findGroup(gid)) {
+          if (!acc.groupIds.includes(gid)) {
+            acc.groupIds.push(gid);
+          }
+          acc.groupTimestamps[gid] = now;
+          changedGroups = true;
+        }
+      }
+    }
+    if (Array.isArray(removeGroupIds) && removeGroupIds.length > 0) {
+      const remSet = new Set(removeGroupIds);
+      const before = acc.groupIds.length;
+      acc.groupIds = acc.groupIds.filter((gid) => !remSet.has(gid));
+      for (const gid of remSet) delete acc.groupTimestamps[gid];
+      if (acc.groupIds.length !== before) changedGroups = true;
+    }
+    if (groupId !== undefined) {
+      if (!groupId) {
+        if (acc.groupIds.length > 0) changedGroups = true;
+        acc.groupIds = [];
+        acc.groupTimestamps = {};
+      } else if (findGroup(groupId)) {
+        if (mode === "add") {
+          if (!acc.groupIds.includes(groupId)) acc.groupIds.push(groupId);
+          acc.groupTimestamps[groupId] = now;
+          changedGroups = true;
+        } else if (mode === "remove") {
+          const before = acc.groupIds.length;
+          acc.groupIds = acc.groupIds.filter((gid) => gid !== groupId);
+          delete acc.groupTimestamps[groupId];
+          if (acc.groupIds.length !== before) changedGroups = true;
+        } else {
+          const sameOnly = acc.groupIds.length === 1 && acc.groupIds[0] === groupId;
+          acc.groupIds = [groupId];
+          acc.groupTimestamps = { [groupId]: sameOnly ? (acc.groupTimestamps[groupId] || now) : now };
+          if (!sameOnly) changedGroups = true;
+        }
+      }
     }
   }
+
+  acc.groupId = acc.groupIds[0] || null;
+  if (changedGroups) acc.groupedAt = now;
+
   if (note !== undefined) {
     acc.note = String(note || "").trim().slice(0, 120);
   }
@@ -467,9 +559,9 @@ function formatAccountLine(acc) {
 function exportAccountsText(groupId = null) {
   let list = getState().accounts;
   if (groupId === "__ungrouped__") {
-    list = list.filter((a) => !a.groupId);
+    list = list.filter((a) => !a.groupIds || a.groupIds.length === 0);
   } else if (groupId) {
-    list = list.filter((a) => a.groupId === groupId);
+    list = list.filter((a) => Array.isArray(a.groupIds) && a.groupIds.includes(groupId));
   }
   return list.map(formatAccountLine).join("\n");
 }
